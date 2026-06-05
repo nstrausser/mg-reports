@@ -1,0 +1,18 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --mg-red: #DD1F2A;
+  --mg-black: #212121;
+  --mg-mid-grey: #696969;
+  --mg-light-grey: #E5E5E5;
+}
+
+body {
+  background: #f5f5f5;
+}
+
+.mg-red { color: var(--mg-red); }
+.bg-mg-red { background: var(--mg-red); }
+.border-mg-red { border-color: var(--mg-red); }
