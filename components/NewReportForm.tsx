@@ -1,9 +1,13 @@
 'use client'
-import { useState } from 'react'
+import { useState, useCallback } from 'react'
+import dynamic from 'next/dynamic'
 import { useRouter } from 'next/navigation'
 import { createClient } from '@/lib/supabase/client'
 import { SECTIONS, Rating, FUEL_LABELS } from '@/types'
-import { Save, ChevronDown } from 'lucide-react'
+import { Save, ChevronDown, ScanLine, Loader2, CheckCircle2, AlertCircle } from 'lucide-react'
+
+// Lazy-load camera scanner (pulls in heavy zxing bundle only when opened)
+const VinScanner = dynamic(() => import('./VinScanner'), { ssr: false })
 
 const RATING_OPTIONS: { value: Rating; label: string; color: string }[] = [
   { value: 'G', label: 'G', color: 'bg-green-500 text-white border-green-500' },
@@ -14,10 +18,15 @@ const RATING_OPTIONS: { value: Rating; label: string; color: string }[] = [
 
 const TIRE_POSITIONS = ['LF', 'RF', 'LR', 'RR']
 
+type DecodeStatus = 'idle' | 'loading' | 'ok' | 'error'
+
 export default function NewReportForm() {
   const router = useRouter()
   const supabase = createClient()
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [scannerOpen, setScannerOpen] = useState(false)
+  const [decodeStatus, setDecodeStatus] = useState<DecodeStatus>('idle')
 
   // Vehicle info
   const [vehicle, setVehicle] = useState({
@@ -27,39 +36,75 @@ export default function NewReportForm() {
     inspected_by: '',
   })
 
-  // 70 inspection items
   const [items, setItems] = useState<Record<number, { rating: Rating; note: string }>>({})
 
-  // Tire data
   const [tires, setTires] = useState<Record<string, { depth: string; dot: string }>>({
     LF: { depth: '', dot: '' }, RF: { depth: '', dot: '' },
     LR: { depth: '', dot: '' }, RR: { depth: '', dot: '' },
   })
 
-  // Brake data
   const [brakes, setBrakes] = useState<Record<string, { mm: string }>>({
     LF: { mm: '' }, RF: { mm: '' }, LR: { mm: '' }, RR: { mm: '' },
   })
 
-  // Fuel
   const [fuelLevel, setFuelLevel] = useState<number | null>(null)
-
-  // Overall
   const [overall, setOverall] = useState<string>('')
   const [estRecon, setEstRecon] = useState('')
 
-  const setRating = (n: number, rating: Rating) => {
+  // --- VIN decode via NHTSA ---
+  const decodeVin = useCallback(async (vin: string) => {
+    const cleaned = vin.trim().toUpperCase()
+    if (cleaned.length !== 17) return
+    setDecodeStatus('loading')
+    try {
+      const res = await fetch(
+        `https://vpic.nhtsa.dot.gov/api/vehicles/DecodeVinValues/${cleaned}?format=json`
+      )
+      const json = await res.json()
+      const r = json?.Results?.[0]
+      if (!r || r.ErrorCode !== '0') { setDecodeStatus('error'); return }
+
+      const year = r.ModelYear ?? ''
+      const make = r.Make ? r.Make.charAt(0) + r.Make.slice(1).toLowerCase() : ''
+      const model = r.Model ?? ''
+      const trim = r.Trim ?? ''
+      const ymmt = [year, make, model, trim].filter(Boolean).join(' ')
+
+      setVehicle(v => ({
+        ...v,
+        vin: cleaned,
+        year_make_model_trim: v.year_make_model_trim || ymmt,
+      }))
+      setDecodeStatus('ok')
+    } catch {
+      setDecodeStatus('error')
+    }
+  }, [])
+
+  const handleVinChange = (val: string) => {
+    setVehicle(v => ({ ...v, vin: val.toUpperCase() }))
+    setDecodeStatus('idle')
+    if (val.length === 17) decodeVin(val)
+  }
+
+  const handleVinScan = (vin: string) => {
+    setVehicle(v => ({ ...v, vin }))
+    decodeVin(vin)
+  }
+
+  // --- Inspection ---
+  const setRating = (n: number, rating: Rating) =>
     setItems(prev => ({ ...prev, [n]: { ...prev[n], rating, note: prev[n]?.note ?? '' } }))
-  }
 
-  const setNote = (n: number, note: string) => {
+  const setNote = (n: number, note: string) =>
     setItems(prev => ({ ...prev, [n]: { ...prev[n], note, rating: prev[n]?.rating ?? null } }))
-  }
 
+  // --- Save ---
   const handleSave = async () => {
     setSaving(true)
+    setSaveError(null)
     const { data: { user } } = await supabase.auth.getUser()
-    if (!user) return
+    if (!user) { router.push('/login'); return }
 
     const payload = {
       created_by: user.id,
@@ -88,11 +133,19 @@ export default function NewReportForm() {
 
     const { data, error } = await supabase.from('reports').insert(payload).select('id').single()
     setSaving(false)
-    if (!error && data) router.push(`/reports/${data.id}`)
+    if (error) {
+      setSaveError(error.message)
+    } else if (data) {
+      router.push(`/reports/${data.id}`)
+    }
   }
 
   return (
     <div className="max-w-4xl">
+      {scannerOpen && (
+        <VinScanner onScan={handleVinScan} onClose={() => setScannerOpen(false)} />
+      )}
+
       <div className="flex items-center justify-between mb-6">
         <h1 className="text-2xl font-bold text-[#212121]">New Inbound Condition Report</h1>
         <button
@@ -100,9 +153,16 @@ export default function NewReportForm() {
           disabled={saving}
           className="flex items-center gap-2 bg-[#DD1F2A] text-white px-5 py-2.5 rounded font-medium hover:bg-[#c41a24] transition-colors disabled:opacity-50"
         >
-          <Save size={16} /> {saving ? 'Saving...' : 'Save Report'}
+          {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+          {saving ? 'Saving...' : 'Save Report'}
         </button>
       </div>
+
+      {saveError && (
+        <div className="mb-4 flex items-center gap-2 bg-red-50 border border-red-200 text-[#DD1F2A] text-sm px-4 py-3 rounded">
+          <AlertCircle size={15} /> {saveError}
+        </div>
+      )}
 
       {/* Vehicle Info */}
       <div className="bg-white rounded shadow-sm p-5 mb-5">
@@ -110,17 +170,57 @@ export default function NewReportForm() {
         <div className="grid grid-cols-2 gap-4">
           <div className="col-span-2">
             <label className="block text-xs font-semibold text-[#696969] uppercase tracking-wider mb-1">Year / Make / Model / Trim</label>
-            <input value={vehicle.year_make_model_trim} onChange={e => setVehicle(v => ({ ...v, year_make_model_trim: e.target.value }))}
+            <input value={vehicle.year_make_model_trim}
+              onChange={e => setVehicle(v => ({ ...v, year_make_model_trim: e.target.value }))}
               placeholder="e.g. 2022 Ferrari 296 GTB Assetto Fiorano"
               className="w-full border border-gray-200 rounded px-3 py-2 text-sm outline-none focus:border-[#DD1F2A]" />
           </div>
+
+          {/* VIN field with scanner button */}
+          <div className="col-span-2 sm:col-span-1">
+            <label className="block text-xs font-semibold text-[#696969] uppercase tracking-wider mb-1">VIN</label>
+            <div className="relative flex gap-2">
+              <div className="relative flex-1">
+                <input
+                  value={vehicle.vin}
+                  onChange={e => handleVinChange(e.target.value)}
+                  placeholder="17-digit VIN"
+                  maxLength={17}
+                  className={`w-full border rounded px-3 py-2 text-sm outline-none font-mono pr-8 ${
+                    decodeStatus === 'ok' ? 'border-green-400 focus:border-green-400' :
+                    decodeStatus === 'error' ? 'border-yellow-400 focus:border-yellow-400' :
+                    'border-gray-200 focus:border-[#DD1F2A]'
+                  }`}
+                />
+                <div className="absolute right-2.5 top-1/2 -translate-y-1/2">
+                  {decodeStatus === 'loading' && <Loader2 size={14} className="animate-spin text-[#696969]" />}
+                  {decodeStatus === 'ok' && <CheckCircle2 size={14} className="text-green-500" />}
+                  {decodeStatus === 'error' && <AlertCircle size={14} className="text-yellow-500" />}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setScannerOpen(true)}
+                title="Scan VIN barcode"
+                className="shrink-0 flex items-center gap-1.5 border border-gray-200 rounded px-3 py-2 text-xs font-medium text-[#696969] hover:border-[#DD1F2A] hover:text-[#DD1F2A] transition-colors"
+              >
+                <ScanLine size={15} /> Scan
+              </button>
+            </div>
+            {decodeStatus === 'ok' && (
+              <p className="text-xs text-green-600 mt-1">VIN decoded — Year/Make/Model pre-filled</p>
+            )}
+            {decodeStatus === 'error' && (
+              <p className="text-xs text-yellow-600 mt-1">Could not decode VIN — please enter details manually</p>
+            )}
+          </div>
+
           {[
-            ['VIN', 'vin', '17-digit VIN'],
-            ['Stock #', 'stock_number', ''],
-            ['Color (Ext)', 'color_ext', 'e.g. Rosso Corsa'],
-            ['Color (Int)', 'color_int', 'e.g. Black'],
-            ['Odometer', 'odometer', 'miles'],
-            ['Inspected By', 'inspected_by', ''],
+            ['Stock #', 'stock_number', '', ''],
+            ['Color (Ext)', 'color_ext', 'e.g. Rosso Corsa', ''],
+            ['Color (Int)', 'color_int', 'e.g. Black', ''],
+            ['Odometer', 'odometer', 'miles', ''],
+            ['Inspected By', 'inspected_by', '', ''],
           ].map(([label, key, placeholder]) => (
             <div key={key}>
               <label className="block text-xs font-semibold text-[#696969] uppercase tracking-wider mb-1">{label}</label>
@@ -201,7 +301,7 @@ export default function NewReportForm() {
         <div className="text-xs font-bold uppercase tracking-widest text-[#696969] mb-4">Fuel Level</div>
         <div className="flex gap-2">
           {FUEL_LABELS.map((label, i) => (
-            <button key={i} onClick={() => setFuelLevel(i)}
+            <button key={i} onClick={() => setFuelLevel(fuelLevel === i ? null : i)}
               className={`flex-1 py-2 rounded text-sm font-medium border transition-colors ${
                 fuelLevel === i
                   ? 'bg-[#212121] text-white border-[#212121]'
@@ -222,10 +322,7 @@ export default function NewReportForm() {
           <div className="divide-y divide-gray-50">
             {section.items.map(item => {
               const current = items[item.n]
-              const isTire = item.name === 'Tires'
-              const isBrake = item.name === 'Brake Pads'
-              const isFuel = item.name === 'Fuel Level'
-              if (isTire || isBrake || isFuel) return null // handled above
+              if (item.name === 'Tires' || item.name === 'Brake Pads' || item.name === 'Fuel Level') return null
 
               return (
                 <div key={item.n} className="flex items-start px-4 py-2.5 gap-4">
@@ -234,7 +331,6 @@ export default function NewReportForm() {
                     <div className="text-sm font-medium text-[#212121]">{item.name}</div>
                     {item.sub && <div className="text-xs text-[#696969]">{item.sub}</div>}
                   </div>
-                  {/* Rating buttons */}
                   <div className="flex gap-1 shrink-0">
                     {RATING_OPTIONS.map(opt => (
                       <button
@@ -250,7 +346,6 @@ export default function NewReportForm() {
                       </button>
                     ))}
                   </div>
-                  {/* Note */}
                   <input
                     value={current?.note ?? ''}
                     onChange={e => setNote(item.n, e.target.value)}
@@ -292,10 +387,17 @@ export default function NewReportForm() {
         </div>
       </div>
 
+      {saveError && (
+        <div className="mb-4 flex items-center gap-2 bg-red-50 border border-red-200 text-[#DD1F2A] text-sm px-4 py-3 rounded">
+          <AlertCircle size={15} /> {saveError}
+        </div>
+      )}
+
       <div className="flex justify-end pb-8">
         <button onClick={handleSave} disabled={saving}
           className="flex items-center gap-2 bg-[#DD1F2A] text-white px-8 py-3 rounded font-medium hover:bg-[#c41a24] transition-colors disabled:opacity-50 text-sm">
-          <Save size={16} /> {saving ? 'Saving...' : 'Save Report'}
+          {saving ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+          {saving ? 'Saving...' : 'Save Report'}
         </button>
       </div>
     </div>

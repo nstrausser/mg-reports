@@ -3,8 +3,9 @@ import { notFound, redirect } from 'next/navigation'
 import { SECTIONS, OVERALL_LABELS, OVERALL_COLORS, FUEL_LABELS } from '@/types'
 import CommentSection from '@/components/CommentSection'
 import DeleteReportButton from '@/components/DeleteReportButton'
+import PrintButton from '@/components/PrintButton'
 import Link from 'next/link'
-import { Pencil, Printer } from 'lucide-react'
+import { Pencil } from 'lucide-react'
 
 const RATING_COLORS: Record<string, string> = {
   G: 'bg-green-500',
@@ -54,12 +55,7 @@ export default async function ReportPage({ params }: { params: Promise<{ id: str
           </div>
         </div>
         <div className="flex gap-2">
-          <button
-            onClick={() => window.print()}
-            className="flex items-center gap-2 border border-gray-200 text-[#696969] px-3 py-2 rounded text-sm hover:bg-gray-50 transition-colors"
-          >
-            <Printer size={15} /> Print
-          </button>
+          <PrintButton />
           {profile?.role === 'admin' && (
             <>
               <Link
