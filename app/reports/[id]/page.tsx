@@ -1,4 +1,3 @@
-export const dynamic = 'force-dynamic'
 import { createClient } from '@/lib/supabase/server'
 import { notFound, redirect } from 'next/navigation'
 import { SECTIONS, OVERALL_LABELS, OVERALL_COLORS, FUEL_LABELS } from '@/types'
